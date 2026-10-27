@@ -2,11 +2,17 @@
 """Transpose ABC notation from stdin to stdout.
 
 Usage:
-    abc_transpose.py SEMITONES [--flats] < in.abc > out.abc
+    abc_transpose.py AMOUNT [--flats] [--diatonic] < in.abc > out.abc
+
+Chromatic (default): AMOUNT is in semitones and the key changes.
+Diatonic (-d): AMOUNT is in scale steps (1 = a second, 2 = a third, 7 = an
+octave). The key is unchanged; notes move along its scale, and accidentals
+keep their offset from the key signature.
 
 Examples:
     abc_transpose.py 2 < tune.abc        # up a tone
     abc_transpose.py -3 -f < tune.abc    # down a minor third, prefer flats
+    abc_transpose.py -d 2 < tune.abc     # up a diatonic third, same key
 
 Handles K: lines and [K:] inline fields, notes (accidentals, octave marks),
 bar-scoped accidentals, grace notes, chords, and "chord symbols".
@@ -26,7 +32,7 @@ FLAT_ORDER = 'BEADGCF'
 SHARP_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B']
 FLAT_NAMES = ['C', 'Db', 'D', 'Eb', 'E', 'F', 'Gb', 'G', 'Ab', 'A', 'Bb', 'B']
 ACC_IN = {'^^': 2, '^': 1, '=': 0, '_': -1, '__': -2}
-ACC_OUT = {1: '^', 0: '=', -1: '_'}
+ACC_OUT = {2: '^^', 1: '^', 0: '=', -1: '_', -2: '__'}
 
 KEY_RE = re.compile(r'^(\s*)([A-G])([#b]?)(\s*)(\S*)(.*)$', re.S)
 CHORD_RE = re.compile(
@@ -87,9 +93,10 @@ def transpose_key(value, n, flats):
 
 
 class Transposer:
-    def __init__(self, n, flats):
+    def __init__(self, n, flats, diatonic=False):
         self.n = n
         self.flats = flats
+        self.diatonic = diatonic
         self.reset_tune()
 
     def reset_tune(self):
@@ -103,6 +110,14 @@ class Transposer:
         return self.new_f < 0 or (self.new_f == 0 and self.flats)
 
     def set_key(self, value):
+        if self.diatonic:
+            r = transpose_key(value, 0, self.flats)
+            if r is None:
+                return value
+            self.old = self.new = signature(r[1])
+            self.new_f = r[1]
+            self.old_bar, self.new_bar = {}, {}
+            return value  # key text unchanged
         r = transpose_key(value, self.n, self.flats)
         if r is None:
             return value
@@ -132,9 +147,15 @@ class Transposer:
             self.old_bar[key] = a
         else:
             a = self.old_bar.get(key, self.old[letter])
-        p = octave * 12 + BASE[letter] + a + self.n
-        nl, na = self.spell(p % 12)
-        noct = (p - BASE[nl] - na) // 12
+        if self.diatonic:
+            idx = 'CDEFGAB'.index(letter) + octave * 7 + self.n
+            nl = 'CDEFGAB'[idx % 7]
+            noct = idx // 7
+            na = self.new[nl] + (a - self.old[letter])
+        else:
+            p = octave * 12 + BASE[letter] + a + self.n
+            nl, na = self.spell(p % 12)
+            noct = (p - BASE[nl] - na) // 12
         out = ''
         if na != self.new_bar.get((nl, noct), self.new[nl]):
             out = ACC_OUT[na]
@@ -144,6 +165,13 @@ class Transposer:
         return out + nl + ',' * (-noct)
 
     def chord_name(self, letter, a):
+        if self.diatonic:
+            off = {'#': 1, 'b': -1, '': 0}[a] - self.old[letter]
+            nl = 'CDEFGAB'[('CDEFGAB'.index(letter) + self.n) % 7]
+            na = self.new[nl] + off
+            if abs(na) > 1:
+                return letter + a
+            return nl + {1: '#', -1: 'b', 0: ''}[na]
         pc = (BASE[letter] + {'#': 1, 'b': -1, '': 0}[a] + self.n) % 12
         return (FLAT_NAMES if self.prefer_flats() else SHARP_NAMES)[pc]
 
@@ -188,12 +216,15 @@ class Transposer:
 
 def main():
     ap = argparse.ArgumentParser(description='Transpose ABC notation (stdin -> stdout).')
-    ap.add_argument('semitones', type=int, help='e.g. 2, -5')
+    ap.add_argument('amount', type=int,
+                    help='semitones (chromatic) or scale steps (with -d); e.g. 2, -5')
+    ap.add_argument('-d', '--diatonic', action='store_true',
+                    help='shift along the key\'s scale instead of by semitones; key unchanged')
     ap.add_argument('-f', '--flats', action='store_true',
                     help='prefer flat keys when a key could be spelled either way')
     args = ap.parse_args()
 
-    t = Transposer(args.semitones, args.flats)
+    t = Transposer(args.amount, args.flats, args.diatonic)
     for raw in sys.stdin:
         nl = '\n' if raw.endswith('\n') else ''
         sys.stdout.write(t.line(raw.rstrip('\r\n')) + nl)
