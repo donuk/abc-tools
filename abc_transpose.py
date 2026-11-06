@@ -15,14 +15,15 @@ Examples:
     abc_transpose.py -d 2 < tune.abc     # up a diatonic third, same key
 
 Handles K: lines and [K:] inline fields, notes (accidentals, octave marks),
-bar-scoped accidentals, grace notes, chords, and "chord symbols".
-Info fields, lyrics, comments and decorations are left untouched.
-Notes are respelled for the new key signature.
+bar-scoped accidentals, grace notes, chords, and "chord symbols". Notes are
+respelled for the new key signature. Other info fields, lyrics, comments and
+decorations are left untouched.
 """
 import argparse
 import re
 import sys
 
+LETTERS = 'CDEFGAB'
 BASE = {'C': 0, 'D': 2, 'E': 4, 'F': 5, 'G': 7, 'A': 9, 'B': 11}
 FIFTHS = {'F': -1, 'C': 0, 'G': 1, 'D': 2, 'A': 3, 'E': 4, 'B': 5}
 MODES = {'maj': 0, 'ion': 0, 'mix': -1, 'dor': -2, 'min': -3,
@@ -33,6 +34,8 @@ SHARP_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B']
 FLAT_NAMES = ['C', 'Db', 'D', 'Eb', 'E', 'F', 'Gb', 'G', 'Ab', 'A', 'Bb', 'B']
 ACC_IN = {'^^': 2, '^': 1, '=': 0, '_': -1, '__': -2}
 ACC_OUT = {2: '^^', 1: '^', 0: '=', -1: '_', -2: '__'}
+NAME_ACC = {'#': 1, 'b': -1, '': 0}
+ACC_NAME = {v: k for k, v in NAME_ACC.items()}
 
 KEY_RE = re.compile(r'^(\s*)([A-G])([#b]?)(\s*)(\S*)(.*)$', re.S)
 CHORD_RE = re.compile(
@@ -44,18 +47,18 @@ TOKEN_RE = re.compile(r'''
   | (?P<deco>![^!\n]*!|\+[^+\n]*\+)
   | (?P<field>\[[A-Za-z]:[^\]\n]*\])
   | (?P<bar>\|)
-  | (?P<note>(?P<acc>\^\^|\^|__|_|=)?(?P<l>[A-Ga-g])(?P<oct>[',]*))
+  | (?P<note>(?P<acc>\^\^|\^|__|_|=)?(?P<letter>[A-Ga-g])(?P<oct>[',]*))
 ''', re.X)
 
 
 def signature(fifths):
-    sig = {l: 0 for l in 'ABCDEFG'}
+    sig = dict.fromkeys(LETTERS, 0)
     if fifths > 0:
-        for l in SHARP_ORDER[:fifths]:
-            sig[l] = 1
+        for letter in SHARP_ORDER[:fifths]:
+            sig[letter] = 1
     elif fifths < 0:
-        for l in FLAT_ORDER[:-fifths]:
-            sig[l] = -1
+        for letter in FLAT_ORDER[:-fifths]:
+            sig[letter] = -1
     return sig
 
 
@@ -73,22 +76,22 @@ def transpose_key(value, n, flats):
     m = KEY_RE.match(value)
     if not m:
         return None
-    lead, letter, a, ws, tok, rest = m.groups()
-    acc = {'#': 1, 'b': -1, '': 0}[a]
+    lead, letter, acc_s, ws, tok, rest = m.groups()
+    acc = NAME_ACC[acc_s]
     shift = mode_shift(tok)
     old_f = FIFTHS[letter] + 7 * acc + shift
     pc = (BASE[letter] + acc + n) % 12
     best = None
-    for l2 in BASE:
-        for a2 in (-1, 0, 1):
-            if (BASE[l2] + a2) % 12 != pc:
+    for new_letter in BASE:
+        for new_acc in (-1, 0, 1):
+            if (BASE[new_letter] + new_acc) % 12 != pc:
                 continue
-            f = FIFTHS[l2] + 7 * a2 + shift
+            f = FIFTHS[new_letter] + 7 * new_acc + shift
             rank = (abs(f), 0 if (f < 0) == flats else 1)
             if best is None or rank < best[0]:
-                best = (rank, l2, a2, f)
-    _, l2, a2, new_f = best
-    name = l2 + {1: '#', -1: 'b', 0: ''}[a2]
+                best = (rank, new_letter, new_acc, f)
+    _, new_letter, new_acc, new_f = best
+    name = new_letter + ACC_NAME[new_acc]
     return lead + name + ws + tok + rest, old_f, new_f
 
 
@@ -103,6 +106,9 @@ class Transposer:
         self.old = signature(0)
         self.new = signature(0)
         self.new_f = 0
+        self.reset_bar()
+
+    def reset_bar(self):
         self.old_bar = {}
         self.new_bar = {}
 
@@ -110,37 +116,30 @@ class Transposer:
         return self.new_f < 0 or (self.new_f == 0 and self.flats)
 
     def set_key(self, value):
-        if self.diatonic:
-            r = transpose_key(value, 0, self.flats)
-            if r is None:
-                return value
-            self.old = self.new = signature(r[1])
-            self.new_f = r[1]
-            self.old_bar, self.new_bar = {}, {}
-            return value  # key text unchanged
-        r = transpose_key(value, self.n, self.flats)
+        r = transpose_key(value, 0 if self.diatonic else self.n, self.flats)
         if r is None:
             return value
         new_value, old_f, new_f = r
         self.old, self.new, self.new_f = signature(old_f), signature(new_f), new_f
-        self.old_bar, self.new_bar = {}, {}
-        return new_value
+        self.reset_bar()
+        return value if self.diatonic else new_value
 
     def spell(self, pc):
-        for l in 'CDEFGAB':
-            if (BASE[l] + self.new[l]) % 12 == pc:
-                return l, self.new[l]
-        for l in 'CDEFGAB':
-            if BASE[l] == pc:
-                return l, 0
-        target = (pc + 1) % 12 if self.prefer_flats() else (pc - 1) % 12
-        l = next(x for x in 'CDEFGAB' if BASE[x] == target)
-        return l, (-1 if self.prefer_flats() else 1)
+        for letter in LETTERS:
+            if (BASE[letter] + self.new[letter]) % 12 == pc:
+                return letter, self.new[letter]
+        for letter in LETTERS:
+            if BASE[letter] == pc:
+                return letter, 0
+        flats = self.prefer_flats()
+        target = (pc + 1) % 12 if flats else (pc - 1) % 12
+        letter = next(x for x in LETTERS if BASE[x] == target)
+        return letter, (-1 if flats else 1)
 
     def note(self, m):
-        acc_s, l, octs = m.group('acc'), m.group('l'), m.group('oct')
-        letter = l.upper()
-        octave = (1 if l.islower() else 0) + octs.count("'") - octs.count(',')
+        acc_s, char, octs = m.group('acc'), m.group('letter'), m.group('oct')
+        letter = char.upper()
+        octave = (1 if char.islower() else 0) + octs.count("'") - octs.count(',')
         key = (letter, octave)
         if acc_s is not None:
             a = ACC_IN[acc_s]
@@ -148,51 +147,51 @@ class Transposer:
         else:
             a = self.old_bar.get(key, self.old[letter])
         if self.diatonic:
-            idx = 'CDEFGAB'.index(letter) + octave * 7 + self.n
-            nl = 'CDEFGAB'[idx % 7]
-            noct = idx // 7
-            na = self.new[nl] + (a - self.old[letter])
+            idx = LETTERS.index(letter) + octave * 7 + self.n
+            new_letter = LETTERS[idx % 7]
+            new_octave = idx // 7
+            new_acc = self.new[new_letter] + (a - self.old[letter])
         else:
             p = octave * 12 + BASE[letter] + a + self.n
-            nl, na = self.spell(p % 12)
-            noct = (p - BASE[nl] - na) // 12
+            new_letter, new_acc = self.spell(p % 12)
+            new_octave = (p - BASE[new_letter] - new_acc) // 12
+        new_key = (new_letter, new_octave)
         out = ''
-        if na != self.new_bar.get((nl, noct), self.new[nl]):
-            out = ACC_OUT[na]
-            self.new_bar[(nl, noct)] = na
-        if noct >= 1:
-            return out + nl.lower() + "'" * (noct - 1)
-        return out + nl + ',' * (-noct)
+        if new_acc != self.new_bar.get(new_key, self.new[new_letter]):
+            out = ACC_OUT[new_acc]
+            self.new_bar[new_key] = new_acc
+        if new_octave >= 1:
+            return out + new_letter.lower() + "'" * (new_octave - 1)
+        return out + new_letter + ',' * (-new_octave)
 
-    def chord_name(self, letter, a):
+    def chord_name(self, letter, acc_s):
         if self.diatonic:
-            off = {'#': 1, 'b': -1, '': 0}[a] - self.old[letter]
-            nl = 'CDEFGAB'[('CDEFGAB'.index(letter) + self.n) % 7]
-            na = self.new[nl] + off
-            if abs(na) > 1:
-                return letter + a
-            return nl + {1: '#', -1: 'b', 0: ''}[na]
-        pc = (BASE[letter] + {'#': 1, 'b': -1, '': 0}[a] + self.n) % 12
+            off = NAME_ACC[acc_s] - self.old[letter]
+            new_letter = LETTERS[(LETTERS.index(letter) + self.n) % 7]
+            new_acc = self.new[new_letter] + off
+            if abs(new_acc) > 1:
+                return letter + acc_s
+            return new_letter + ACC_NAME[new_acc]
+        pc = (BASE[letter] + NAME_ACC[acc_s] + self.n) % 12
         return (FLAT_NAMES if self.prefer_flats() else SHARP_NAMES)[pc]
 
     def quote(self, text):
         m = CHORD_RE.match(text[1:-1])
         if not m:
             return text
-        l, a, qual, bl, ba = m.groups()
-        out = self.chord_name(l, a) + qual
-        if bl:
-            out += '/' + self.chord_name(bl, ba)
+        letter, acc_s, qual, bass, bass_acc = m.groups()
+        out = self.chord_name(letter, acc_s) + qual
+        if bass:
+            out += '/' + self.chord_name(bass, bass_acc)
         return '"' + out + '"'
 
     def token(self, m):
-        k = m.lastgroup
         if m.group('note'):
             return self.note(m)
         if m.group('quote'):
             return self.quote(m.group('quote'))
         if m.group('bar'):
-            self.old_bar, self.new_bar = {}, {}
+            self.reset_bar()
             return '|'
         if m.group('field'):
             f = m.group('field')
@@ -215,19 +214,20 @@ class Transposer:
 
 
 def main():
-    ap = argparse.ArgumentParser(description='Transpose ABC notation (stdin -> stdout).')
+    ap = argparse.ArgumentParser(
+        description='Transpose ABC notation (stdin -> stdout).')
     ap.add_argument('amount', type=int,
                     help='semitones (chromatic) or scale steps (with -d); e.g. 2, -5')
     ap.add_argument('-d', '--diatonic', action='store_true',
-                    help='shift along the key\'s scale instead of by semitones; key unchanged')
+                    help="shift along the key's scale instead of by semitones; key unchanged")
     ap.add_argument('-f', '--flats', action='store_true',
                     help='prefer flat keys when a key could be spelled either way')
     args = ap.parse_args()
 
     t = Transposer(args.amount, args.flats, args.diatonic)
     for raw in sys.stdin:
-        nl = '\n' if raw.endswith('\n') else ''
-        sys.stdout.write(t.line(raw.rstrip('\r\n')) + nl)
+        eol = '\n' if raw.endswith('\n') else ''
+        sys.stdout.write(t.line(raw.rstrip('\r\n')) + eol)
 
 
 if __name__ == '__main__':
