@@ -9,7 +9,8 @@ file, so this module only provides the pieces the two tools share:
 * note and key parsing, including modes, accidentals and octave marks;
 * key signatures and pitch arithmetic;
 * bar-scoped accidental state;
-* a small line/token walker that subclasses customise.
+* a small line/token walker that subclasses customise, plus Pipeline for
+  chaining those transformers together.
 
 The walker recognises comments, quotes ("chord symbols"), decorations, inline
 fields, bar lines and notes. Anything else is passed through untouched.
@@ -232,3 +233,19 @@ class Transformer:
         for raw in lines:
             nl = '\n' if raw.endswith('\n') else ''
             out.write(self.line(raw.rstrip('\r\n')) + nl)
+
+
+class Pipeline(Transformer):
+    """Apply several transformers to each line, in order."""
+
+    def __init__(self, transformers):
+        self.transformers = list(transformers)
+
+    def reset_tune(self):
+        for transformer in self.transformers:
+            transformer.reset_tune()
+
+    def line(self, ln):
+        for transformer in self.transformers:
+            ln = transformer.line(ln)
+        return ln
