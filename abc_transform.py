@@ -40,8 +40,10 @@ import os
 import sys
 import uuid
 
-from lib.abclib import Pipeline, Transformer
-from lib.abctransformers import Rebarer, Rekeyer, Transposer
+from lib.parser import parse
+from lib.renderer import render
+from lib.transformers import (Pipeline, Rebarer, Rekeyer, Transposer,
+                              Transformer)
 
 OPS = {'transpose', 't', 'rekey', 'k', 'rebar', 'b', '--load', 'load'}
 
@@ -161,7 +163,9 @@ def main():
         sys.stderr.write('abc_transform.py: %s\n\n' % e)
         usage(sys.stderr)
         return 2
-    Pipeline(ops).run(sys.stdin, sys.stdout)
+    document = parse(sys.stdin)
+    Pipeline(ops).transform(document)
+    render(document, sys.stdout)
     return 0
 
 

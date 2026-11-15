@@ -12,35 +12,49 @@ Load it with the pipeline:
 
 The file is deliberately outside lib/ to demonstrate --load.
 """
-from lib.abclib import Key
-from lib.abctransformers import Transposer
+from lib.model import (Bar, Chord, ChordSymbol, Grace, KeyField,
+                       KeySignature, Note)
+from lib.transformers import (Transformer, transpose_chord_symbol,
+                              transpose_pitch)
 
 
-class BarRamp(Transposer):
+class BarRamp(Transformer):
     """Transpose successive bars by step, step * 2, step * 3, ... semitones."""
 
     def __init__(self, step=1, flats=False):
         self.step = step
-        super().__init__(0, flats=flats)
+        self.flats = flats
 
-    def reset_tune(self):
-        super().reset_tune()
-        self.offset = 0
-        self.n = 0
+    def transform(self, document):
+        for tune in document.tunes:
+            self.tune(tune)
+        return document
 
-    def key(self, value):
-        info = Key.parse(value)
-        if info is not None:
-            self.old = self.new = info.signature()
-            self.new_f = info.fifths
-            self.reset_bar()
-        return value  # keep the key signature unchanged
-
-    def token(self, match):
-        if match.group('bar'):
-            self.offset += self.step
-            self.n = self.offset
-        return super().token(match)
+    def tune(self, tune):
+        key = KeySignature('C')
+        offset = 0
+        for item in tune.items:
+            if isinstance(item, KeyField):
+                key = item.key
+            elif isinstance(item, Bar):
+                for event in item.events:
+                    if isinstance(event, KeyField):
+                        key = event.key
+                    elif isinstance(event, Note):
+                        event.pitch = transpose_pitch(
+                            event.pitch, offset, key, self.flats)
+                    elif isinstance(event, Chord):
+                        event.pitches = [
+                            transpose_pitch(pitch, offset, key, self.flats)
+                            for pitch in event.pitches]
+                    elif isinstance(event, Grace):
+                        event.pitches = [
+                            transpose_pitch(pitch, offset, key, self.flats)
+                            for pitch in event.pitches]
+                    elif isinstance(event, ChordSymbol):
+                        event.text = transpose_chord_symbol(
+                            event.text, offset, key, self.flats)
+                offset += self.step
 
 
 def make_transformer():

@@ -1,5 +1,5 @@
 """Shared ABC parsing and transformation library for the command-line tools.
 
-See abclib.py for the parser/rendering core and abctransformers.py for the
-composable Transposer, Rekeyer and Rebarer implementations.
+ABC text is parsed into an abstract music model (model.py), transformed, and
+rendered back to ABC. See parser.py, renderer.py and transformers.py.
 """

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Transpose ABC notation from stdin to stdout.
 
-This is a convenience wrapper around Transposer in lib/abctransformers.py. For
+This is a convenience wrapper around Transposer in lib/transformers.py. For
 chaining several transformations, use abc_transform.py.
 
 Usage:
@@ -20,7 +20,9 @@ Examples:
 import argparse
 import sys
 
-from lib.abctransformers import Transposer
+from lib.parser import parse
+from lib.renderer import render
+from lib.transformers import Transposer
 
 
 def main():
@@ -33,8 +35,9 @@ def main():
                     help='prefer flat keys when a key could be spelled either way')
     args = ap.parse_args()
 
-    Transposer(args.amount, args.flats, args.diatonic).run(sys.stdin,
-                                                           sys.stdout)
+    document = parse(sys.stdin)
+    Transposer(args.amount, args.flats, args.diatonic).transform(document)
+    render(document, sys.stdout)
 
 
 if __name__ == '__main__':
