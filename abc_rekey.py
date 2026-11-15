@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Change the key signature of ABC notation without changing sounding pitch.
 
-This is a convenience wrapper around Rekeyer in abctransformers.py. For
+This is a convenience wrapper around Rekeyer in lib/abctransformers.py. For
 chaining several transformations, use abc_transform.py.
 
 Usage:
@@ -21,7 +21,7 @@ Examples:
 import argparse
 import sys
 
-from abctransformers import Rekeyer
+from lib.abctransformers import Rekeyer
 
 
 def main():

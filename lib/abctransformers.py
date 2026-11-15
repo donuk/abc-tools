@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 """ABC source transformations, as composable Transformer objects.
 
-Each class reads lines with the parser in abclib and rewrites only the parts it
-cares about. Combine them with abclib.Pipeline, or use abc_transform.py.
+Each class reads lines with the parser in lib/abclib.py and rewrites only the
+parts it cares about. Combine them with lib.abclib.Pipeline, or use
+abc_transform.py.
 """
 import re
 import sys
 
-from abclib import (ACC_OUT, BASE, FIFTHS, FLAT_NAMES, SHARP_NAMES, Key,
-                    Transformer, format_note, parse_key_arg, signature)
+from .abclib import (ACC_OUT, BASE, FIFTHS, FLAT_NAMES, SHARP_NAMES, Key,
+                     Transformer, format_note, parse_key_arg, signature)
 
 CHORD_RE = re.compile(
     r'^([A-G])([#b]?)((?:maj|min|dim|aug|sus|add|m|M|\d|[#b+\-°ø()])*)'

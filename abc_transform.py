@@ -25,8 +25,8 @@ rekeyed, for example; each operation sees the output of the previous one.
 """
 import sys
 
-from abclib import Pipeline
-from abctransformers import Rekeyer, Transposer
+from lib.abclib import Pipeline
+from lib.abctransformers import Rekeyer, Transposer
 
 OPS = {'transpose', 't', 'rekey', 'k'}
 
