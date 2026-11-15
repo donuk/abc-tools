@@ -14,21 +14,36 @@ Operations:
     k KEY
         Set the key signature to KEY while keeping sounding pitches.
 
+    rebar BEATS
+    b BEATS
+        Remove all existing barlines and insert one every BEATS beats.
+        BEATS is counted in units of the M: denominator; note durations are
+        read using L: (or ABC's default L: for the meter).
+
+    --load FILE
+        Insert a custom transformer loaded from FILE, in pipeline order.
+        FILE should define make_transformer() returning a Transformer, or a
+        module-level TRANSFORMER object. See custom/bar_ramp.py.
+
 Examples:
     abc_transform.py rekey C < tune.abc
     abc_transform.py transpose 2 < tune.abc
     abc_transform.py transpose -3 --flats rekey Cmin < tune.abc
-    abc_transform.py transpose --diatonic 2 rekey Bb < tune.abc
+    abc_transform.py rebar 11 < tune-in-11-8.abc
+    abc_transform.py --load custom/bar_ramp.py transpose 2 < tune.abc
 
 Operations are applied left to right. A tune can be transposed and then
 rekeyed, for example; each operation sees the output of the previous one.
 """
+import importlib.util
+import os
 import sys
+import uuid
 
-from lib.abclib import Pipeline
-from lib.abctransformers import Rekeyer, Transposer
+from lib.abclib import Pipeline, Transformer
+from lib.abctransformers import Rebarer, Rekeyer, Transposer
 
-OPS = {'transpose', 't', 'rekey', 'k'}
+OPS = {'transpose', 't', 'rekey', 'k', 'rebar', 'b', '--load', 'load'}
 
 
 class UsageError(Exception):
@@ -37,6 +52,43 @@ class UsageError(Exception):
 
 def usage(stream):
     stream.write(__doc__.strip() + '\n')
+
+
+def load_transformer(path):
+    """Load a custom Transformer from a Python file."""
+    path = os.path.abspath(path)
+    if not os.path.isfile(path):
+        raise UsageError('cannot find transformer file %r' % path)
+    spec = importlib.util.spec_from_file_location(
+        '_abc_custom_%s' % uuid.uuid4().hex, path)
+    if spec is None or spec.loader is None:
+        raise UsageError('cannot load transformer file %r' % path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    directory = os.path.dirname(path)
+    sys.path.insert(0, directory)
+    try:
+        spec.loader.exec_module(module)
+    except Exception as e:
+        raise UsageError('error loading %r: %s' % (path, e))
+    finally:
+        sys.path.remove(directory)
+
+    factory = getattr(module, 'make_transformer', None)
+    if factory is not None:
+        transformer = factory()
+    else:
+        transformer = getattr(module, 'TRANSFORMER', None)
+        if transformer is None:
+            cls = getattr(module, 'Transformer', None)
+            if cls is None:
+                raise UsageError(
+                    '%r must define make_transformer(), TRANSFORMER or '
+                    'Transformer' % path)
+            transformer = cls()
+    if not isinstance(transformer, Transformer):
+        raise UsageError('%r did not provide a Transformer' % path)
+    return transformer
 
 
 def build_ops(argv):
@@ -80,6 +132,20 @@ def build_ops(argv):
                 ops.append(Rekeyer(argv[i]))
             except ValueError as e:
                 raise UsageError(str(e))
+            i += 1
+        elif name in ('rebar', 'b'):
+            if i >= len(argv):
+                raise UsageError('rebar needs a number of beats')
+            try:
+                ops.append(Rebarer(argv[i]))
+            except (ValueError, ZeroDivisionError) as e:
+                raise UsageError('invalid beat count %r: %s'
+                                 % (argv[i], e))
+            i += 1
+        elif name in ('--load', 'load'):
+            if i >= len(argv):
+                raise UsageError('--load needs a Python file')
+            ops.append(load_transformer(argv[i]))
             i += 1
         else:
             raise UsageError('unknown operation %r' % name)
