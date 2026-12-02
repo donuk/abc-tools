@@ -121,10 +121,11 @@ class Pipeline(Transformer):
 class Transposer(Transformer):
     """Shift pitches and keys chromatically or diatonically."""
 
-    def __init__(self, amount, flats=False, diatonic=False):
+    def __init__(self, amount, flats=False, diatonic=False, keep_key=False):
         self.amount = amount
         self.flats = flats
         self.diatonic = diatonic
+        self.keep_key = keep_key
 
     def transform(self, document):
         for tune in document.tunes:
@@ -138,7 +139,7 @@ class Transposer(Transformer):
         def set_key(field):
             nonlocal old_key, new_key
             old_key = field.key
-            if self.diatonic:
+            if self.diatonic or self.keep_key:
                 new_key = old_key
             else:
                 new_key = transpose_key(old_key, self.amount, self.flats)

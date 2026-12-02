@@ -5,10 +5,12 @@ Usage:
     abc_transform.py OPERATION [ARGUMENTS] [OPERATION ...] < in.abc > out.abc
 
 Operations:
-    transpose AMOUNT [--flats] [--diatonic]
-    t AMOUNT [-f] [-d]
+    transpose AMOUNT [--flats] [--diatonic] [--keep-key]
+    t AMOUNT [-f] [-d] [--keep-key]
         Shift notes and key by AMOUNT. Chromatic by default (semitones);
         --diatonic treats AMOUNT as scale steps and keeps the key.
+        --keep-key keeps the key signature unchanged and writes notes with
+        accidentals relative to the original key.
 
     rekey KEY
     k KEY
@@ -106,6 +108,7 @@ def build_ops(argv):
             amount = None
             flats = False
             diatonic = False
+            keep_key = False
             while i < len(argv) and argv[i] not in OPS:
                 tok = argv[i]
                 i += 1
@@ -116,6 +119,8 @@ def build_ops(argv):
                     flats = True
                 elif tok in ('-d', '--diatonic'):
                     diatonic = True
+                elif tok == '--keep-key':
+                    keep_key = True
                 elif amount is None:
                     try:
                         amount = int(tok)
@@ -126,7 +131,7 @@ def build_ops(argv):
                     raise UsageError('unexpected transpose argument %r' % tok)
             if amount is None:
                 raise UsageError('transpose needs an amount')
-            ops.append(Transposer(amount, flats, diatonic))
+            ops.append(Transposer(amount, flats, diatonic, keep_key))
         elif name in ('rekey', 'k'):
             if i >= len(argv):
                 raise UsageError('rekey needs a target key')
