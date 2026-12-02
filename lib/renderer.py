@@ -38,11 +38,32 @@ def meter_key(meter):
     return '%d/%d' % (meter.numerator, meter.denominator)
 
 
+def default_beam_pattern(numerator, denominator):
+    """Return the default beam grouping for a meter.
+
+    Counts are in units of 1/denominator and add up to the numerator:
+      - denominators up to 4 (4/4, 3/4, 2/2, ...): one group per beat;
+      - 3/8 style numerators divisible by 3 (3/8, 6/8, 9/8, 12/8): threes;
+      - other even numerators (2/8, 4/8, 8/8): twos;
+      - other odd numerators (5/8, 7/8, 11/8): a three, then twos.
+    """
+    if numerator < 1:
+        return []
+    if denominator <= 4:
+        return [1] * numerator
+    if numerator % 3 == 0:
+        return [3] * (numerator // 3)
+    if numerator % 2 == 0:
+        return [2] * (numerator // 2)
+    return [3] + [2] * ((numerator - 3) // 2)
+
+
 def parse_beam_arg(value):
-    """Parse a METER:PATTERN argument, e.g. '7/8:3,2,2'.
+    """Parse a METER:PATTERN argument, e.g. '7/8:3,2,2' or '4/4:none'.
 
     Returns (meter_key, [count, ...]) where the counts are in units of the
-    meter's denominator and must add up to its numerator.
+    meter's denominator and must add up to its numerator. The pattern 'none'
+    gives an empty list, which turns grouping off for that meter.
     """
     meter_text, sep, pattern_text = value.partition(':')
     if not sep:
@@ -52,6 +73,8 @@ def parse_beam_arg(value):
         meter = TimeSignature.parse(meter_text.strip())
     except (ValueError, ZeroDivisionError):
         raise ValueError('invalid meter %r' % meter_text.strip())
+    if pattern_text.strip().lower() == 'none':
+        return meter_key(meter), []
     try:
         pattern = [int(part) for part in pattern_text.split(',')]
     except ValueError:
@@ -71,6 +94,7 @@ class FormatOptions:
 
     bars_per_line: int = 1
     beam_groups: dict = field(default_factory=dict)
+    auto_beam: bool = True
 
 
 @dataclass
@@ -177,10 +201,13 @@ class Renderer:
 
     def group_boundaries(self, state, bar):
         """Return cumulative beam-group boundaries for this bar, or None."""
-        if not self.options.beam_groups:
-            return None
         pattern = self.options.beam_groups.get(meter_key(state.meter))
         if pattern is None:
+            if not self.options.auto_beam:
+                return None
+            pattern = default_beam_pattern(state.meter.numerator,
+                                           state.meter.denominator)
+        if not pattern:
             return None
         denominator = state.meter.denominator
         if Fraction(sum(pattern), denominator) != bar.duration:

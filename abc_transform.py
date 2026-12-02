@@ -31,10 +31,13 @@ Formatting options (may appear anywhere, not just at the end):
     --bars-per-line N
         Put N bars on each output line (default: 1).
     --beam METER:PATTERN
-        Beam grouping for a meter, e.g. --beam 7/8:3,2,2. PATTERN is a
-        comma-separated list of pulse counts in units of the meter's
-        denominator and must add up to its numerator. Repeat for several
-        meters.
+        Override the beam grouping for a meter, e.g. --beam 7/8:3,2,2.
+        PATTERN is a comma-separated list of pulse counts in units of the
+        meter's denominator and must add up to its numerator, or 'none' to
+        leave that meter ungrouped. Repeat for several meters.
+    --no-beam
+        Turn off the default beam grouping (which applies to every meter
+        without a --beam entry; see abc_format.py for the rules).
 
 Examples:
     abc_transform.py rekey C < tune.abc
@@ -58,7 +61,7 @@ from lib.transformers import (Pipeline, Rebarer, Rekeyer, Transposer,
                               Transformer)
 
 OPS = {'transpose', 't', 'rekey', 'k', 'rebar', 'b', '--load', 'load',
-       '--bars-per-line', '--beam'}
+       '--bars-per-line', '--beam', '--no-beam'}
 
 
 class UsageError(Exception):
@@ -110,6 +113,7 @@ def build_ops(argv):
     ops = []
     bars_per_line = 1
     beam_groups = {}
+    auto_beam = True
     i = 0
     while i < len(argv):
         name = argv[i]
@@ -187,11 +191,13 @@ def build_ops(argv):
                 raise UsageError(str(e))
             beam_groups[meter] = pattern
             i += 1
+        elif name == '--no-beam':
+            auto_beam = False
         else:
             raise UsageError('unknown operation %r' % name)
     if not ops:
         raise UsageError('no operations given')
-    return ops, FormatOptions(bars_per_line, beam_groups)
+    return ops, FormatOptions(bars_per_line, beam_groups, auto_beam)
 
 
 def main():

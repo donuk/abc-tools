@@ -6,7 +6,7 @@ other musical content are preserved. For transposition or other changes, use
 abc_transpose.py or abc_transform.py.
 
 Usage:
-    abc_format.py [--bars-per-line N] [--beam METER:PATTERN ...]
+    abc_format.py [--bars-per-line N] [--beam METER:PATTERN ...] [--no-beam]
         < in.abc > out.abc
 
 Options:
@@ -15,11 +15,23 @@ Options:
         non-bar items such as voice or part changes still force a line break.
 
     --beam METER:PATTERN
-        Group notes so that they beam together, for the given meter. PATTERN
-        is a comma-separated list of pulse counts in units of the meter's
-        denominator and must add up to its numerator. Repeat the option for
-        several meters. Events within one pulse are written without spaces
-        between them; a pulse boundary inserts a space.
+        Override the beam grouping for the given meter. PATTERN is a
+        comma-separated list of pulse counts in units of the meter's
+        denominator and must add up to its numerator, or 'none' to leave
+        that meter ungrouped. Repeat the option for several meters. Events
+        within one group are written without spaces between them; a group
+        boundary inserts a space.
+
+    --no-beam
+        Turn off the default grouping for every meter not given by --beam.
+
+Default grouping, used for any meter without a --beam entry:
+    denominator 1, 2 or 4   one group per beat    4/4 -> 1,1,1,1
+    numerator 3, 6, 9, 12   groups of three       6/8 -> 3,3
+    other even numerators   groups of two         4/8 -> 2,2
+    other odd numerators    a three, then twos    7/8 -> 3,2,2
+A bar whose length doesn't match the pattern (e.g. a pickup) is left
+ungrouped.
 
 Examples:
     abc_format.py --bars-per-line 4 < tune.abc
@@ -27,6 +39,8 @@ Examples:
     abc_format.py --beam 7/8:4,3 < tune.abc
     abc_format.py --beam 7/8:3,2,2 < tune.abc
     abc_format.py --bars-per-line 2 --beam 6/8:3,3 < tune.abc
+    abc_format.py --no-beam < tune.abc
+    abc_format.py --beam 4/4:none < tune.abc
 """
 import argparse
 import sys
@@ -41,7 +55,10 @@ def main():
     ap.add_argument('--bars-per-line', type=int, default=1, metavar='N',
                     help='number of bars per output line (default: 1)')
     ap.add_argument('--beam', action='append', default=[], metavar='METER:PATTERN',
-                    help='beam grouping for a meter, e.g. 7/8:3,2,2')
+                    help="beam grouping for a meter, e.g. 7/8:3,2,2 "
+                         "(or 'none' to disable it for that meter)")
+    ap.add_argument('--no-beam', action='store_true',
+                    help='disable the default beam grouping')
     args = ap.parse_args()
 
     if args.bars_per_line < 1:
@@ -54,7 +71,8 @@ def main():
             ap.error(str(e))
         beam_groups[meter] = pattern
 
-    options = FormatOptions(args.bars_per_line, beam_groups)
+    options = FormatOptions(args.bars_per_line, beam_groups,
+                            not args.no_beam)
     document = parse(sys.stdin)
     render(document, sys.stdout, options)
 
