@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Render the internal music model back to ABC notation."""
+from bisect import bisect_right
 from dataclasses import dataclass, field
 from fractions import Fraction
 
@@ -32,6 +33,46 @@ def length_text(duration, unit):
     return '%d/%d' % (multiplier.numerator, multiplier.denominator)
 
 
+def meter_key(meter):
+    """Return the normalised string used to look up a beam pattern."""
+    return '%d/%d' % (meter.numerator, meter.denominator)
+
+
+def parse_beam_arg(value):
+    """Parse a METER:PATTERN argument, e.g. '7/8:3,2,2'.
+
+    Returns (meter_key, [count, ...]) where the counts are in units of the
+    meter's denominator and must add up to its numerator.
+    """
+    meter_text, sep, pattern_text = value.partition(':')
+    if not sep:
+        raise ValueError(
+            'expected METER:PATTERN (e.g. 7/8:3,2,2), got %r' % value)
+    try:
+        meter = TimeSignature.parse(meter_text.strip())
+    except (ValueError, ZeroDivisionError):
+        raise ValueError('invalid meter %r' % meter_text.strip())
+    try:
+        pattern = [int(part) for part in pattern_text.split(',')]
+    except ValueError:
+        raise ValueError('invalid beam pattern %r' % pattern_text)
+    if not pattern or any(count <= 0 for count in pattern):
+        raise ValueError('beam pattern must be positive counts')
+    if sum(pattern) != meter.numerator:
+        raise ValueError(
+            'beam pattern %r must add up to %d for %s'
+            % (pattern_text, meter.numerator, meter_key(meter)))
+    return meter_key(meter), pattern
+
+
+@dataclass
+class FormatOptions:
+    """Controls over the textual layout of rendered ABC."""
+
+    bars_per_line: int = 1
+    beam_groups: dict = field(default_factory=dict)
+
+
 @dataclass
 class RenderState:
     key: KeySignature = field(default_factory=lambda: KeySignature('C'))
@@ -56,8 +97,9 @@ class RenderState:
 
 
 class Renderer:
-    def __init__(self, out):
+    def __init__(self, out, options=None):
         self.out = out
+        self.options = options or FormatOptions()
 
     def render(self, document):
         for index, tune in enumerate(document.tunes):
@@ -67,98 +109,190 @@ class Renderer:
 
     def tune(self, tune):
         state = RenderState()
+        pending = []
+        pending_bars = 0
+
+        def flush_pending():
+            nonlocal pending, pending_bars
+            if pending:
+                self.out.write(' '.join(part for part in pending if part)
+                               + '\n')
+            pending = []
+            pending_bars = 0
+
         for item in tune.items:
             if isinstance(item, Bar):
-                self.bar(item, state)
+                lines = self.bar(item, state)
+                if len(lines) > 1:
+                    flush_pending()
+                    for line in lines:
+                        self.out.write(line + '\n')
+                    continue
+                if lines:
+                    self.append_bar_line(pending, lines[0])
+                    pending_bars += 1
+                if pending_bars >= self.options.bars_per_line:
+                    flush_pending()
             elif isinstance(item, KeyField):
+                flush_pending()
                 state.set_key(item.key)
                 self.out.write('K: %s\n' % item.key.value)
             elif isinstance(item, MeterField):
+                flush_pending()
                 state.set_meter(item.meter)
                 self.out.write('M: %s\n' % item.meter.value)
             elif isinstance(item, LengthField):
+                flush_pending()
                 state.set_length(item.length)
                 self.out.write('L: %s\n' % item.length)
             elif isinstance(item, VoiceField):
+                flush_pending()
                 self.out.write('V: %s\n' % item.voice.value)
             elif isinstance(item, PartField):
+                flush_pending()
                 self.out.write('P: %s\n' % item.name)
             elif isinstance(item, TextField):
+                flush_pending()
                 value = ' ' + item.value if item.value else ''
                 self.out.write('%s:%s\n' % (item.name, value))
             elif isinstance(item, Comment):
+                flush_pending()
                 self.out.write(item.text + '\n')
             elif isinstance(item, Blank):
+                flush_pending()
                 self.out.write('\n')
+        flush_pending()
+
+    @staticmethod
+    def append_bar_line(pending, line):
+        """Add a rendered bar, merging a leading repeat sign with the bar
+        before it so combined lines read `... |: ...` rather than `... | |:`."""
+        if not line:
+            return
+        if (pending and line.startswith('|:')
+                and pending[-1].endswith('|')
+                and not pending[-1].endswith((':|', '||', '|]'))):
+            pending[-1] = pending[-1][:-1].rstrip()
+        pending.append(line)
+
+    def group_boundaries(self, state, bar):
+        """Return cumulative beam-group boundaries for this bar, or None."""
+        if not self.options.beam_groups:
+            return None
+        pattern = self.options.beam_groups.get(meter_key(state.meter))
+        if pattern is None:
+            return None
+        denominator = state.meter.denominator
+        if Fraction(sum(pattern), denominator) != bar.duration:
+            return None
+        boundaries = []
+        total = 0
+        for count in pattern:
+            total += count
+            boundaries.append(Fraction(total, denominator))
+        return boundaries
 
     def bar(self, bar, state):
         state.bar_accidentals = {}
-        parts = [bar.start] if bar.start else []
+        parts = []
         lines = []
+
+        def add(text, glue=False):
+            parts.append((text, glue))
+
+        def add_plain(text):
+            nonlocal beam_previous, beam_group
+            add(text, False)
+            beam_previous = False
+            beam_group = None
 
         def flush(comment=None):
             if comment is not None:
-                parts.append(comment)
-            text = ' '.join(part for part in parts if part)
+                add_plain(comment)
+            rendered = []
+            for text, glue in parts:
+                if not text:
+                    continue
+                if rendered and not glue:
+                    rendered.append(' ')
+                rendered.append(text)
+            text = ''.join(rendered)
             if text:
                 lines.append(text)
             parts.clear()
+
+        boundaries = self.group_boundaries(state, bar)
+        position = Fraction(0)
+        beam_previous = False
+        beam_group = None
+
+        def add_beamable(text, duration):
+            nonlocal position, beam_previous, beam_group
+            if boundaries is None:
+                add(text, False)
+                beam_previous = False
+                beam_group = None
+            else:
+                group = bisect_right(boundaries, position)
+                glue = beam_previous and group == beam_group
+                add(text, glue)
+                beam_previous = True
+                beam_group = group
+            position += duration
+
+        if bar.start:
+            add(bar.start)
 
         for event in bar.events:
             if isinstance(event, Comment):
                 flush(event.text)
             elif isinstance(event, Note):
-                parts.extend(event.decorations and
-                             [decoration_text(d) for d in event.decorations]
-                             or [])
+                for decoration in event.decorations:
+                    add_plain(decoration_text(decoration))
                 text = (self.pitch(event.pitch, state)
                         + self.length(event.duration, state))
                 if event.tie:
                     text += '-'
-                parts.append(text)
+                add_beamable(text, event.duration)
             elif isinstance(event, Rest):
-                parts.extend(event.decorations and
-                             [decoration_text(d) for d in event.decorations]
-                             or [])
+                for decoration in event.decorations:
+                    add_plain(decoration_text(decoration))
                 char = 'x' if event.invisible else 'z'
-                parts.append(char + self.length(event.duration, state))
+                add_beamable(char + self.length(event.duration, state),
+                             event.duration)
             elif isinstance(event, Chord):
-                parts.extend(event.decorations and
-                             [decoration_text(d) for d in event.decorations]
-                             or [])
+                for decoration in event.decorations:
+                    add_plain(decoration_text(decoration))
                 pitches = ' '.join(self.pitch(pitch, state)
                                    for pitch in event.pitches)
                 text = '[' + pitches + ']' + self.length(event.duration, state)
                 if event.tie:
                     text += '-'
-                parts.append(text)
+                add_beamable(text, event.duration)
             elif isinstance(event, Grace):
                 pitches = ' '.join(self.grace_pitch(pitch, state)
                                    for pitch in event.pitches)
-                parts.append('{' + pitches + '}')
+                add_plain('{' + pitches + '}')
             elif isinstance(event, ChordSymbol):
-                parts.append('"' + event.text + '"')
+                add_plain('"' + event.text + '"')
             elif isinstance(event, Decoration):
-                parts.append(decoration_text(event.text))
+                add_plain(decoration_text(event.text))
             elif isinstance(event, Raw):
-                parts.append(event.text)
+                add_plain(event.text)
             elif isinstance(event, KeyField):
                 state.set_key(event.key)
-                parts.append('[K:%s]' % event.key.value)
+                add_plain('[K:%s]' % event.key.value)
             elif isinstance(event, MeterField):
                 state.set_meter(event.meter)
-                parts.append('[M:%s]' % event.meter.value)
+                add_plain('[M:%s]' % event.meter.value)
             elif isinstance(event, LengthField):
                 state.set_length(event.length)
-                parts.append('[L:%s]' % event.length)
+                add_plain('[L:%s]' % event.length)
             elif isinstance(event, TextField):
-                parts.append('[%s:%s]' % (event.name, event.value))
-        parts.append(bar.end)
-        text = ' '.join(part for part in parts if part)
-        if text:
-            lines.append(text)
-        for line in lines:
-            self.out.write(line + '\n')
+                add_plain('[%s:%s]' % (event.name, event.value))
+        add_plain(bar.end)
+        flush()
+        return lines
 
     def pitch(self, pitch, state, update=True):
         expected = state.bar_accidentals.get(
@@ -180,6 +314,6 @@ class Renderer:
         return length_text(duration, state.length)
 
 
-def render(document, out):
+def render(document, out, options=None):
     """Write a Document to an output stream as ABC notation."""
-    Renderer(out).render(document)
+    Renderer(out, options).render(document)

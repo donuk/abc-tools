@@ -27,12 +27,22 @@ Operations:
         FILE should define make_transformer() returning a Transformer, or a
         module-level TRANSFORMER object. See custom/bar_ramp.py.
 
+Formatting options (may appear anywhere, not just at the end):
+    --bars-per-line N
+        Put N bars on each output line (default: 1).
+    --beam METER:PATTERN
+        Beam grouping for a meter, e.g. --beam 7/8:3,2,2. PATTERN is a
+        comma-separated list of pulse counts in units of the meter's
+        denominator and must add up to its numerator. Repeat for several
+        meters.
+
 Examples:
     abc_transform.py rekey C < tune.abc
     abc_transform.py transpose 2 < tune.abc
     abc_transform.py transpose -3 --flats rekey Cmin < tune.abc
     abc_transform.py rebar 11 < tune-in-11-8.abc
     abc_transform.py --load custom/bar_ramp.py transpose 2 < tune.abc
+    abc_transform.py transpose 2 --bars-per-line 4 --beam 6/8:3,3 < tune.abc
 
 Operations are applied left to right. A tune can be transposed and then
 rekeyed, for example; each operation sees the output of the previous one.
@@ -43,11 +53,12 @@ import sys
 import uuid
 
 from lib.parser import parse
-from lib.renderer import render
+from lib.renderer import FormatOptions, parse_beam_arg, render
 from lib.transformers import (Pipeline, Rebarer, Rekeyer, Transposer,
                               Transformer)
 
-OPS = {'transpose', 't', 'rekey', 'k', 'rebar', 'b', '--load', 'load'}
+OPS = {'transpose', 't', 'rekey', 'k', 'rebar', 'b', '--load', 'load',
+       '--bars-per-line', '--beam'}
 
 
 class UsageError(Exception):
@@ -97,6 +108,8 @@ def load_transformer(path):
 
 def build_ops(argv):
     ops = []
+    bars_per_line = 1
+    beam_groups = {}
     i = 0
     while i < len(argv):
         name = argv[i]
@@ -154,23 +167,43 @@ def build_ops(argv):
                 raise UsageError('--load needs a Python file')
             ops.append(load_transformer(argv[i]))
             i += 1
+        elif name == '--bars-per-line':
+            if i >= len(argv):
+                raise UsageError('--bars-per-line needs a number')
+            try:
+                bars_per_line = int(argv[i])
+            except ValueError:
+                raise UsageError('--bars-per-line expects a number, got %r'
+                                 % argv[i])
+            if bars_per_line < 1:
+                raise UsageError('--bars-per-line must be at least 1')
+            i += 1
+        elif name == '--beam':
+            if i >= len(argv):
+                raise UsageError('--beam needs METER:PATTERN')
+            try:
+                meter, pattern = parse_beam_arg(argv[i])
+            except ValueError as e:
+                raise UsageError(str(e))
+            beam_groups[meter] = pattern
+            i += 1
         else:
             raise UsageError('unknown operation %r' % name)
     if not ops:
         raise UsageError('no operations given')
-    return ops
+    return ops, FormatOptions(bars_per_line, beam_groups)
 
 
 def main():
     try:
-        ops = build_ops(sys.argv[1:])
+        ops, options = build_ops(sys.argv[1:])
     except UsageError as e:
         sys.stderr.write('abc_transform.py: %s\n\n' % e)
         usage(sys.stderr)
         return 2
     document = parse(sys.stdin)
     Pipeline(ops).transform(document)
-    render(document, sys.stdout)
+    render(document, sys.stdout, options)
     return 0
 
 
