@@ -45,9 +45,10 @@ Formatting options (may appear anywhere, not just at the end):
                            block inside it
           parts-in-voices  one block per voice, with each part in its own
                            block inside it
-          interleaved      one block per part, with bars from each voice
-                           interleaved line by line; every bar is preceded
-                           by its V: field
+          interleaved      one block per part, with each voice's bars in
+                           turn; every line starts with an inline [V: ...]
+                           tag. With --bars-per-line N, each voice writes N
+                           bars before switching
         Repeated part names stay as separate blocks, so P:D ... P:E ... P:D
         does not merge its two D sections.
 
@@ -62,6 +63,7 @@ Examples:
     abc_transform.py --load custom/bar_ramp.py transpose 2 < tune.abc
     abc_transform.py transpose 2 --bars-per-line 4 --beam 6/8:3,3 < tune.abc
     abc_transform.py --nest voices-in-parts < tune.abc
+    abc_transform.py --nest interleaved --bars-per-line 2 < tune.abc
 
 Operations are applied left to right. A tune can be transposed and then
 rekeyed, for example; each operation sees the output of the previous one.

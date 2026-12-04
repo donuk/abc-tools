@@ -119,7 +119,7 @@ class _NestSection:
         self.trailing = []
 
 
-def nest_items(items, mode):
+def nest_items(items, mode, bars_per_line=1):
     """Reorder tune items so parts and voices are nested according to mode.
 
     Parts and voices are identified by the labels the parser records on each
@@ -228,21 +228,28 @@ def nest_items(items, mode):
         out_part = label
         out_part_key = key
 
-    def emit_voice(voice, force=False):
+    def emit_voice(voice, force=False, inline=False):
         nonlocal out_voice
         if voice is None:
             return
-        if force or voice != out_voice:
-            field = voice_fields.get(voice)
-            if field is not None and voice in defined_voices:
-                # The full definition (clef, etc.) has already been written;
-                # a later switch only needs the voice name.
-                field = VoiceField(Voice(voice, voice))
-            elif field is None:
-                field = VoiceField(Voice(voice, voice))
-            defined_voices.add(voice)
-            result.append(field)
-            out_voice = voice
+        if not (force or voice != out_voice):
+            return
+        field = voice_fields.get(voice)
+        if field is None or voice in defined_voices:
+            # The full definition (clef, etc.) has already been written; a
+            # switch only needs the voice name.
+            field = VoiceField(Voice(voice, voice), inline)
+        elif inline and field.voice.value.strip() != voice:
+            # A fully defined voice first appears here. Write its properties
+            # on their own line, then select it inline.
+            result.append(VoiceField(Voice(voice, field.voice.value), False))
+            field = VoiceField(Voice(voice, voice), True)
+        else:
+            # The first definition from the source becomes a normal field.
+            field = VoiceField(Voice(voice, field.voice.value), inline)
+        defined_voices.add(voice)
+        result.append(field)
+        out_voice = voice
 
     def emit_section(section):
         for leading, bar in section.entries:
@@ -282,6 +289,7 @@ def nest_items(items, mode):
         by_part = {}
         for section in sections:
             by_part.setdefault(section.key, []).append(section)
+        per_line = max(1, bars_per_line)
         for key in part_order:
             emit_part_key(key)
             entries = {}
@@ -291,16 +299,20 @@ def nest_items(items, mode):
                 trailing.extend(section.trailing)
             voices = [(voice, entries[voice]) for voice in voice_order
                       if voice in entries]
-            count = max(len(lines) for _, lines in voices)
+            chunks = [
+                (voice, [lines[index:index + per_line]
+                         for index in range(0, len(lines), per_line)])
+                for voice, lines in voices]
+            count = max(len(lines) for _, lines in chunks)
             for index in range(count):
-                for voice, lines in voices:
+                for voice, lines in chunks:
                     if index >= len(lines):
                         continue
                     # Tag every interleaved line so its voice is explicit.
-                    emit_voice(voice, force=True)
-                    leading, bar = lines[index]
-                    result.extend(leading)
-                    result.append(bar)
+                    emit_voice(voice, force=True, inline=True)
+                    for leading, bar in lines[index]:
+                        result.extend(leading)
+                        result.append(bar)
             result.extend(trailing)
     return result
 
@@ -343,24 +355,45 @@ class Renderer:
         state = RenderState()
         pending = []
         pending_bars = 0
+        pending_voice = None
 
         items = tune.items
         if self.options.nesting != 'as-is':
-            items = nest_items(items, self.options.nesting)
+            items = nest_items(items, self.options.nesting,
+                               self.options.bars_per_line)
 
         def flush_pending():
-            nonlocal pending, pending_bars
+            nonlocal pending, pending_bars, pending_voice
             if pending:
-                self.out.write(' '.join(part for part in pending if part)
+                prefix = ''
+                if pending_voice is not None:
+                    prefix = '[V: %s] ' % pending_voice.voice.value
+                self.out.write(prefix
+                               + ' '.join(part for part in pending if part)
                                + '\n')
+                pending_voice = None
             pending = []
             pending_bars = 0
+
+        def flush_voice_line():
+            """Write a pending inline voice as an ordinary V: line."""
+            nonlocal pending_voice
+            if pending_voice is None:
+                return
+            flush_pending()
+            if pending_voice is not None:
+                self.out.write('V: %s\n' % pending_voice.voice.value)
+                pending_voice = None
+
+        def break_line():
+            flush_voice_line()
+            flush_pending()
 
         for item in items:
             if isinstance(item, Bar):
                 lines = self.bar(item, state)
                 if len(lines) > 1:
-                    flush_pending()
+                    break_line()
                     for line in lines:
                         self.out.write(line + '\n')
                     continue
@@ -370,32 +403,39 @@ class Renderer:
                 if pending_bars >= self.options.bars_per_line:
                     flush_pending()
             elif isinstance(item, KeyField):
-                flush_pending()
+                break_line()
                 state.set_key(item.key)
                 self.out.write('K: %s\n' % item.key.value)
             elif isinstance(item, MeterField):
-                flush_pending()
+                break_line()
                 state.set_meter(item.meter)
                 self.out.write('M: %s\n' % item.meter.value)
             elif isinstance(item, LengthField):
-                flush_pending()
+                break_line()
                 state.set_length(item.length)
                 self.out.write('L: %s\n' % item.length)
             elif isinstance(item, VoiceField):
-                flush_pending()
-                self.out.write('V: %s\n' % item.voice.value)
+                if item.inline:
+                    # The tag prefixes the next line of bars instead of
+                    # taking a line of its own.
+                    flush_pending()
+                    pending_voice = item
+                else:
+                    pending_voice = None
+                    break_line()
+                    self.out.write('V: %s\n' % item.voice.value)
             elif isinstance(item, PartField):
-                flush_pending()
+                break_line()
                 self.out.write('P: %s\n' % item.name)
             elif isinstance(item, TextField):
-                flush_pending()
+                break_line()
                 value = ' ' + item.value if item.value else ''
                 self.out.write('%s:%s\n' % (item.name, value))
             elif isinstance(item, Comment):
-                flush_pending()
+                break_line()
                 self.out.write(item.text + '\n')
             elif isinstance(item, Blank):
-                flush_pending()
+                break_line()
                 self.out.write('\n')
         flush_pending()
 

@@ -230,6 +230,7 @@ class Voice:
 @dataclass
 class VoiceField:
     voice: Voice
+    inline: bool = False
 
 
 @dataclass

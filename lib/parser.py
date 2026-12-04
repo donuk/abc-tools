@@ -221,9 +221,20 @@ class Parser:
         self.add_item(PartField(value.strip()))
         self.part = value.strip()
 
-    def voice_field(self, value):
+    def voice_field(self, value, inline=False):
         token = value.strip().split(None, 1)[0] if value.strip() else ''
-        self.add_item(VoiceField(Voice(token, value.strip())))
+        if inline and self.current_bar is not None:
+            if not self.current_bar.events:
+                # A voice change before the first event belongs to the bar
+                # that is already open (for example after a repeat sign).
+                self.current_bar.voice = token
+                self.voice = token
+                return
+            # A voice change partway through a bar cannot be a tune-level
+            # item, so leave it as an inline field inside the bar.
+            self.text_field('V', value, inline=True)
+            return
+        self.add_item(VoiceField(Voice(token, value.strip()), inline))
         self.voice = token
 
     def music(self, line):
@@ -265,6 +276,8 @@ class Parser:
             self.meter_field(value, inline=True)
         elif name == 'L':
             self.length_field(value, inline=True)
+        elif name == 'V':
+            self.voice_field(value, inline=True)
         else:
             self.text_field(name, value, inline=True)
 

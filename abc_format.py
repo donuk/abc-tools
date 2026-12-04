@@ -21,9 +21,10 @@ Options:
                            block inside it
           parts-in-voices  one block per voice, with each part in its own
                            block inside it
-          interleaved      one block per part, with bars from each voice
-                           interleaved line by line; every bar is preceded
-                           by its V: field
+          interleaved      one block per part, with each voice's bars in
+                           turn; every line starts with an inline [V: ...]
+                           tag. With --bars-per-line N, each voice writes N
+                           bars before switching
         Repeated part names stay as separate blocks, so P:D ... P:E ... P:D
         does not merge its two D sections.
 
@@ -55,6 +56,7 @@ Examples:
     abc_format.py --no-beam < tune.abc
     abc_format.py --beam 4/4:none < tune.abc
     abc_format.py --nest voices-in-parts < tune.abc
+    abc_format.py --nest interleaved --bars-per-line 2 < tune.abc
 """
 import argparse
 import sys
