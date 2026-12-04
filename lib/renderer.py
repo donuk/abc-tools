@@ -7,7 +7,7 @@ from fractions import Fraction
 from .model import (Bar, Blank, Chord, ChordSymbol, Comment, Decoration,
                     Grace, KeyField, KeySignature, LengthField, MeterField,
                     Note, PartField, Raw, Rest, TextField, TimeSignature,
-                    VoiceField, format_note)
+                    Voice, VoiceField, format_note)
 
 ACC_OUT = {2: '^^', 1: '^', 0: '=', -1: '_', -2: '__'}
 
@@ -88,6 +88,18 @@ def parse_beam_arg(value):
     return meter_key(meter), pattern
 
 
+NESTING_MODES = ('as-is', 'voices-in-parts', 'parts-in-voices', 'interleaved')
+
+
+def parse_nesting_arg(value):
+    """Validate a --nest value, returning its canonical spelling."""
+    if value not in NESTING_MODES:
+        raise ValueError(
+            'nest mode must be one of %s, got %r'
+            % (', '.join(NESTING_MODES), value))
+    return value
+
+
 @dataclass
 class FormatOptions:
     """Controls over the textual layout of rendered ABC."""
@@ -95,6 +107,202 @@ class FormatOptions:
     bars_per_line: int = 1
     beam_groups: dict = field(default_factory=dict)
     auto_beam: bool = True
+    nesting: str = 'as-is'
+
+
+class _NestSection:
+    def __init__(self, part, voice, key):
+        self.part = part
+        self.voice = voice
+        self.key = key
+        self.entries = []
+        self.trailing = []
+
+
+def nest_items(items, mode):
+    """Reorder tune items so parts and voices are nested according to mode.
+
+    Parts and voices are identified by the labels the parser records on each
+    bar, so the result does not depend on where P: and V: fields happened to
+    appear in the input. Repeated part names are kept as separate sections
+    (so a tune with P:D ... P:E ... P:D does not have its two D sections
+    merged). Non-structural items (comments, inline fields, blanks) stay next
+    to the bar that followed them.
+    """
+    if mode == 'as-is':
+        return items
+    first_bar = next(
+        (index for index, item in enumerate(items) if isinstance(item, Bar)),
+        None)
+    if first_bar is None:
+        return items
+
+    # Keep P:/V: fields immediately before the first bar with the body, so a
+    # tune that starts `P:A / V:1 / |...` is rebuilt rather than duplicated.
+    cut = first_bar
+    last_key = max((index for index in range(first_bar)
+                    if isinstance(items[index], KeyField)), default=None)
+    if last_key is not None:
+        # Start the body at the first P:/V: field after the key so nesting can
+        # put the outer label before the inner one in either direction.
+        for index in range(last_key + 1, first_bar):
+            if isinstance(items[index], (PartField, VoiceField)):
+                cut = index
+                break
+    else:
+        while cut > 0 and isinstance(items[cut - 1], (PartField, VoiceField)):
+            cut -= 1
+    header = list(items[:cut])
+    body = items[cut:]
+
+    out_part = None
+    out_voice = None
+    defined_voices = set()
+    for item in header:
+        if isinstance(item, PartField):
+            out_part = item.name
+        elif isinstance(item, VoiceField):
+            out_voice = item.voice.name
+            defined_voices.add(out_voice)
+
+    # Split the music into sections sharing a part and voice. The section key
+    # numbers each part occurrence within its voice, which lets the first D
+    # in every voice be grouped together without merging the later D repeat.
+    sections = []
+    voice_state = {}
+    current_part = out_part
+    current_voice = out_voice
+    pending = []
+    current = None
+    for item in body:
+        if isinstance(item, PartField):
+            current_part = item.name
+        elif isinstance(item, VoiceField):
+            current_voice = item.voice.name
+        elif isinstance(item, Bar):
+            part = item.part if item.part is not None else current_part
+            voice = item.voice if item.voice is not None else current_voice
+            if (current is None or current.part != part
+                    or current.voice != voice):
+                state = voice_state.setdefault(
+                    voice, {'last': None, 'counts': {}})
+                if part != state['last']:
+                    state['counts'][part] = state['counts'].get(part, 0) + 1
+                    state['last'] = part
+                key = (part, state['counts'].get(part, 1))
+                current = _NestSection(part, voice, key)
+                sections.append(current)
+            current.entries.append((pending, item))
+            pending = []
+        else:
+            pending.append(item)
+    if pending and sections:
+        sections[-1].trailing.extend(pending)
+
+    part_order = []
+    voice_order = []
+    for section in sections:
+        if section.key not in part_order:
+            part_order.append(section.key)
+        if section.voice not in voice_order:
+            voice_order.append(section.voice)
+
+    voice_fields = {}
+    for item in items:
+        if isinstance(item, VoiceField):
+            voice_fields.setdefault(item.voice.name, item)
+
+    result = list(header)
+    out_part_key = None
+
+    def emit_part_key(key):
+        nonlocal out_part, out_part_key
+        label = key[0]
+        if label is None or key == out_part_key:
+            return
+        if out_part_key is None and label == out_part:
+            # The header already established this part.
+            out_part_key = key
+            return
+        result.append(PartField(label))
+        out_part = label
+        out_part_key = key
+
+    def emit_voice(voice, force=False):
+        nonlocal out_voice
+        if voice is None:
+            return
+        if force or voice != out_voice:
+            field = voice_fields.get(voice)
+            if field is not None and voice in defined_voices:
+                # The full definition (clef, etc.) has already been written;
+                # a later switch only needs the voice name.
+                field = VoiceField(Voice(voice, voice))
+            elif field is None:
+                field = VoiceField(Voice(voice, voice))
+            defined_voices.add(voice)
+            result.append(field)
+            out_voice = voice
+
+    def emit_section(section):
+        for leading, bar in section.entries:
+            result.extend(leading)
+            result.append(bar)
+        result.extend(section.trailing)
+
+    if mode == 'parts-in-voices':
+        by_voice = {}
+        for section in sections:
+            by_voice.setdefault(section.voice, []).append(section)
+        for index, voice in enumerate(voice_order):
+            emit_voice(voice)
+            # The header may already have opened the first part.
+            last_part = out_part if index == 0 else None
+            for section in by_voice[voice]:
+                if section.part is not None and section.part != last_part:
+                    result.append(PartField(section.part))
+                    last_part = section.part
+                emit_section(section)
+    elif mode == 'voices-in-parts':
+        by_part = {}
+        for section in sections:
+            by_part.setdefault(section.key, []).append(section)
+        for key in part_order:
+            emit_part_key(key)
+            by_voice = {}
+            for section in by_part[key]:
+                by_voice.setdefault(section.voice, []).append(section)
+            for voice in voice_order:
+                if voice not in by_voice:
+                    continue
+                emit_voice(voice)
+                for section in by_voice[voice]:
+                    emit_section(section)
+    else:  # interleaved
+        by_part = {}
+        for section in sections:
+            by_part.setdefault(section.key, []).append(section)
+        for key in part_order:
+            emit_part_key(key)
+            entries = {}
+            trailing = []
+            for section in by_part[key]:
+                entries.setdefault(section.voice, []).extend(section.entries)
+                trailing.extend(section.trailing)
+            voices = [(voice, entries[voice]) for voice in voice_order
+                      if voice in entries]
+            count = max(len(lines) for _, lines in voices)
+            for index in range(count):
+                for voice, lines in voices:
+                    if index >= len(lines):
+                        continue
+                    # Tag every interleaved line so its voice is explicit.
+                    emit_voice(voice, force=True)
+                    leading, bar = lines[index]
+                    result.extend(leading)
+                    result.append(bar)
+            result.extend(trailing)
+    return result
 
 
 @dataclass
@@ -136,6 +344,10 @@ class Renderer:
         pending = []
         pending_bars = 0
 
+        items = tune.items
+        if self.options.nesting != 'as-is':
+            items = nest_items(items, self.options.nesting)
+
         def flush_pending():
             nonlocal pending, pending_bars
             if pending:
@@ -144,7 +356,7 @@ class Renderer:
             pending = []
             pending_bars = 0
 
-        for item in tune.items:
+        for item in items:
             if isinstance(item, Bar):
                 lines = self.bar(item, state)
                 if len(lines) > 1:

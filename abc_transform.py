@@ -38,6 +38,21 @@ Formatting options (may appear anywhere, not just at the end):
     --no-beam
         Turn off the default beam grouping (which applies to every meter
         without a --beam entry; see abc_format.py for the rules).
+    --nest MODE
+        Rearrange parts and voices into nested blocks. MODE is one of:
+          as-is            leave the existing order unchanged (default)
+          voices-in-parts  one block per part, with each voice in its own
+                           block inside it
+          parts-in-voices  one block per voice, with each part in its own
+                           block inside it
+          interleaved      one block per part, with bars from each voice
+                           interleaved line by line; every bar is preceded
+                           by its V: field
+        Repeated part names stay as separate blocks, so P:D ... P:E ... P:D
+        does not merge its two D sections.
+
+Formatting options can be used without any musical operation, for example to
+only reformat or re-nest a tune.
 
 Examples:
     abc_transform.py rekey C < tune.abc
@@ -46,6 +61,7 @@ Examples:
     abc_transform.py rebar 11 < tune-in-11-8.abc
     abc_transform.py --load custom/bar_ramp.py transpose 2 < tune.abc
     abc_transform.py transpose 2 --bars-per-line 4 --beam 6/8:3,3 < tune.abc
+    abc_transform.py --nest voices-in-parts < tune.abc
 
 Operations are applied left to right. A tune can be transposed and then
 rekeyed, for example; each operation sees the output of the previous one.
@@ -56,12 +72,13 @@ import sys
 import uuid
 
 from lib.parser import parse
-from lib.renderer import FormatOptions, parse_beam_arg, render
+from lib.renderer import (FormatOptions, NESTING_MODES, parse_beam_arg,
+                          parse_nesting_arg, render)
 from lib.transformers import (Pipeline, Rebarer, Rekeyer, Transposer,
                               Transformer)
 
 OPS = {'transpose', 't', 'rekey', 'k', 'rebar', 'b', '--load', 'load',
-       '--bars-per-line', '--beam', '--no-beam'}
+       '--bars-per-line', '--beam', '--no-beam', '--nest'}
 
 
 class UsageError(Exception):
@@ -114,6 +131,8 @@ def build_ops(argv):
     bars_per_line = 1
     beam_groups = {}
     auto_beam = True
+    nesting = 'as-is'
+    formatting = False
     i = 0
     while i < len(argv):
         name = argv[i]
@@ -172,6 +191,7 @@ def build_ops(argv):
             ops.append(load_transformer(argv[i]))
             i += 1
         elif name == '--bars-per-line':
+            formatting = True
             if i >= len(argv):
                 raise UsageError('--bars-per-line needs a number')
             try:
@@ -183,6 +203,7 @@ def build_ops(argv):
                 raise UsageError('--bars-per-line must be at least 1')
             i += 1
         elif name == '--beam':
+            formatting = True
             if i >= len(argv):
                 raise UsageError('--beam needs METER:PATTERN')
             try:
@@ -192,12 +213,23 @@ def build_ops(argv):
             beam_groups[meter] = pattern
             i += 1
         elif name == '--no-beam':
+            formatting = True
             auto_beam = False
+        elif name == '--nest':
+            formatting = True
+            if i >= len(argv):
+                raise UsageError('--nest needs a mode (%s)'
+                                 % ', '.join(NESTING_MODES))
+            try:
+                nesting = parse_nesting_arg(argv[i])
+            except ValueError as e:
+                raise UsageError(str(e))
+            i += 1
         else:
             raise UsageError('unknown operation %r' % name)
-    if not ops:
+    if not ops and not formatting:
         raise UsageError('no operations given')
-    return ops, FormatOptions(bars_per_line, beam_groups, auto_beam)
+    return ops, FormatOptions(bars_per_line, beam_groups, auto_beam, nesting)
 
 
 def main():

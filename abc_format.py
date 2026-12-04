@@ -7,12 +7,25 @@ abc_transpose.py or abc_transform.py.
 
 Usage:
     abc_format.py [--bars-per-line N] [--beam METER:PATTERN ...] [--no-beam]
-        < in.abc > out.abc
+        [--nest MODE] < in.abc > out.abc
 
 Options:
     --bars-per-line N
         Put N bars on each output line (default: 1). Embedded comments and
         non-bar items such as voice or part changes still force a line break.
+
+    --nest MODE
+        Rearrange parts and voices into nested blocks. MODE is one of:
+          as-is            leave the existing order unchanged (default)
+          voices-in-parts  one block per part, with each voice in its own
+                           block inside it
+          parts-in-voices  one block per voice, with each part in its own
+                           block inside it
+          interleaved      one block per part, with bars from each voice
+                           interleaved line by line; every bar is preceded
+                           by its V: field
+        Repeated part names stay as separate blocks, so P:D ... P:E ... P:D
+        does not merge its two D sections.
 
     --beam METER:PATTERN
         Override the beam grouping for the given meter. PATTERN is a
@@ -41,12 +54,14 @@ Examples:
     abc_format.py --bars-per-line 2 --beam 6/8:3,3 < tune.abc
     abc_format.py --no-beam < tune.abc
     abc_format.py --beam 4/4:none < tune.abc
+    abc_format.py --nest voices-in-parts < tune.abc
 """
 import argparse
 import sys
 
 from lib.parser import parse
-from lib.renderer import FormatOptions, parse_beam_arg, render
+from lib.renderer import (FormatOptions, NESTING_MODES, parse_beam_arg,
+                          render)
 
 
 def main():
@@ -59,6 +74,10 @@ def main():
                          "(or 'none' to disable it for that meter)")
     ap.add_argument('--no-beam', action='store_true',
                     help='disable the default beam grouping')
+    ap.add_argument('--nest', choices=NESTING_MODES, default='as-is',
+                    metavar='MODE',
+                    help='nest parts and voices by mode: %s (default: as-is)'
+                         % ', '.join(NESTING_MODES))
     args = ap.parse_args()
 
     if args.bars_per_line < 1:
@@ -72,7 +91,7 @@ def main():
         beam_groups[meter] = pattern
 
     options = FormatOptions(args.bars_per_line, beam_groups,
-                            not args.no_beam)
+                            not args.no_beam, args.nest)
     document = parse(sys.stdin)
     render(document, sys.stdout, options)
 
