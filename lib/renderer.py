@@ -100,6 +100,28 @@ def parse_nesting_arg(value):
     return value
 
 
+ALIGN_MODES = ('none', 'bars', 'beat-group')
+ALIGN_SCOPES = ('consecutive', 'global')
+
+
+def parse_align_arg(value):
+    """Validate an --align value, returning its canonical spelling."""
+    if value not in ALIGN_MODES:
+        raise ValueError(
+            'align mode must be one of %s, got %r'
+            % (', '.join(ALIGN_MODES), value))
+    return value
+
+
+def parse_align_scope_arg(value):
+    """Validate an --align-scope value, returning its canonical spelling."""
+    if value not in ALIGN_SCOPES:
+        raise ValueError(
+            'align scope must be one of %s, got %r'
+            % (', '.join(ALIGN_SCOPES), value))
+    return value
+
+
 @dataclass
 class FormatOptions:
     """Controls over the textual layout of rendered ABC."""
@@ -108,6 +130,87 @@ class FormatOptions:
     beam_groups: dict = field(default_factory=dict)
     auto_beam: bool = True
     nesting: str = 'as-is'
+    align: str = 'none'
+    align_scope: str = 'consecutive'
+
+
+class Cell:
+    """One rendered bar, kept in pieces so alignment can pad it.
+
+    `segments` are the bar's beat groups (a bar that isn't beamed is a single
+    segment). Written normally the pieces are joined with single spaces;
+    after `layout` is set, each piece is padded to a shared width and the
+    closing barline is padded too, so bars in neighbouring lines line up.
+    """
+
+    def __init__(self, start, segments, end):
+        self.start = start
+        self.segments = segments
+        self.end = end
+        self.layout = None
+
+    def units(self, whole_bar):
+        """The strings alignment pads: the beat groups (the opening barline
+        stays with the first one), or the whole bar as one string."""
+        if whole_bar:
+            return [' '.join(part for part in [self.start] + self.segments
+                             if part)]
+        if self.start and self.segments:
+            return [self.start + ' ' + self.segments[0]] + self.segments[1:]
+        return ([self.start] if self.start else []) + self.segments
+
+    def text(self):
+        if self.layout is None:
+            return ' '.join(part for part in
+                            [self.start] + self.segments + [self.end]
+                            if part)
+        units, widths, end_width = self.layout
+        body = ' '.join(unit.ljust(width)
+                        for unit, width in zip(units, widths))
+        if not self.end:
+            return body.rstrip()
+        return body + (' ' if body else '') + self.end.ljust(end_width)
+
+
+class MusicLine:
+    """A line of bars, with an optional inline voice tag in front."""
+
+    def __init__(self, prefix, cells):
+        self.prefix = prefix
+        self.cells = [cell for cell in cells if cell.text()]
+
+    def text(self):
+        text = self.prefix + ' '.join(cell.text() for cell in self.cells)
+        if self.cells and self.cells[-1].layout is not None:
+            text = text.rstrip()
+        return text
+
+
+def align_lines(lines, mode):
+    """Pad the bars of consecutive MusicLines so that they line up.
+
+    The nth bar of every line is padded to the width of the widest nth bar
+    (mode 'bars'). With 'beat-group' each beat group is padded the same way,
+    as long as every nth bar has the same number of groups; otherwise that
+    column falls back to aligning whole bars.
+    """
+    widest_prefix = max((len(line.prefix) for line in lines if line.prefix),
+                        default=0)
+    for line in lines:
+        if line.prefix:
+            line.prefix = line.prefix.ljust(widest_prefix)
+    for column in range(max((len(line.cells) for line in lines), default=0)):
+        cells = [line.cells[column] for line in lines
+                 if len(line.cells) > column]
+        whole_bar = mode == 'bars'
+        units = [cell.units(whole_bar) for cell in cells]
+        if len({len(unit) for unit in units}) > 1:
+            units = [cell.units(True) for cell in cells]
+        widths = [max(len(unit[index]) for unit in units)
+                  for index in range(len(units[0]))]
+        end_width = max(len(cell.end) for cell in cells)
+        for cell, unit in zip(cells, units):
+            cell.layout = (unit, widths, end_width)
 
 
 class _NestSection:
@@ -356,6 +459,9 @@ class Renderer:
         pending = []
         pending_bars = 0
         pending_voice = None
+        # Lines of output: plain strings, or MusicLines whose bars can still
+        # be padded to line up with their neighbours before anything is written.
+        entries = []
 
         items = tune.items
         if self.options.nesting != 'as-is':
@@ -368,9 +474,7 @@ class Renderer:
                 prefix = ''
                 if pending_voice is not None:
                     prefix = '[V: %s] ' % pending_voice.voice.value
-                self.out.write(prefix
-                               + ' '.join(part for part in pending if part)
-                               + '\n')
+                entries.append(MusicLine(prefix, pending))
                 pending_voice = None
             pending = []
             pending_bars = 0
@@ -382,7 +486,7 @@ class Renderer:
                 return
             flush_pending()
             if pending_voice is not None:
-                self.out.write('V: %s\n' % pending_voice.voice.value)
+                entries.append('V: %s' % pending_voice.voice.value)
                 pending_voice = None
 
         def break_line():
@@ -391,29 +495,28 @@ class Renderer:
 
         for item in items:
             if isinstance(item, Bar):
-                lines = self.bar(item, state)
+                lines, cell = self.bar(item, state)
                 if len(lines) > 1:
                     break_line()
-                    for line in lines:
-                        self.out.write(line + '\n')
+                    entries.extend(lines)
                     continue
                 if lines:
-                    self.append_bar_line(pending, lines[0])
+                    self.append_cell(pending, cell)
                     pending_bars += 1
                 if pending_bars >= self.options.bars_per_line:
                     flush_pending()
             elif isinstance(item, KeyField):
                 break_line()
                 state.set_key(item.key)
-                self.out.write('K: %s\n' % item.key.value)
+                entries.append('K: %s' % item.key.value)
             elif isinstance(item, MeterField):
                 break_line()
                 state.set_meter(item.meter)
-                self.out.write('M: %s\n' % item.meter.value)
+                entries.append('M: %s' % item.meter.value)
             elif isinstance(item, LengthField):
                 break_line()
                 state.set_length(item.length)
-                self.out.write('L: %s\n' % item.length)
+                entries.append('L: %s' % item.length)
             elif isinstance(item, VoiceField):
                 if item.inline:
                     # The tag prefixes the next line of bars instead of
@@ -423,33 +526,58 @@ class Renderer:
                 else:
                     pending_voice = None
                     break_line()
-                    self.out.write('V: %s\n' % item.voice.value)
+                    entries.append('V: %s' % item.voice.value)
             elif isinstance(item, PartField):
                 break_line()
-                self.out.write('P: %s\n' % item.name)
+                entries.append('P: %s' % item.name)
             elif isinstance(item, TextField):
                 break_line()
                 value = ' ' + item.value if item.value else ''
-                self.out.write('%s:%s\n' % (item.name, value))
+                entries.append('%s:%s' % (item.name, value))
             elif isinstance(item, Comment):
                 break_line()
-                self.out.write(item.text + '\n')
+                entries.append(item.text)
             elif isinstance(item, Blank):
                 break_line()
-                self.out.write('\n')
+                entries.append('')
         flush_pending()
+        self.write_entries(entries)
+
+    def write_entries(self, entries):
+        if self.options.align != 'none':
+            if self.options.align_scope == 'global':
+                blocks = [[entry for entry in entries
+                           if isinstance(entry, MusicLine)]]
+            else:
+                blocks = []
+                previous = None
+                for entry in entries:
+                    if not isinstance(entry, MusicLine):
+                        previous = None
+                    elif isinstance(previous, MusicLine):
+                        blocks[-1].append(entry)
+                        previous = entry
+                    else:
+                        blocks.append([entry])
+                        previous = entry
+            for block in blocks:
+                align_lines(block, self.options.align)
+        for entry in entries:
+            text = entry.text() if isinstance(entry, MusicLine) else entry
+            self.out.write(text + '\n')
 
     @staticmethod
-    def append_bar_line(pending, line):
+    def append_cell(pending, cell):
         """Add a rendered bar, merging a leading repeat sign with the bar
-        before it so combined lines read `... |: ...` rather than `... | |:`."""
-        if not line:
-            return
-        if (pending and line.startswith('|:')
-                and pending[-1].endswith('|')
-                and not pending[-1].endswith((':|', '||', '|]'))):
-            pending[-1] = pending[-1][:-1].rstrip()
-        pending.append(line)
+        before it so combined lines read `... |: ...` rather than `... | |:`.
+        The repeat sign becomes the previous bar's closing barline."""
+        if (pending and cell.start == '|:'
+                and pending[-1].end.endswith('|')
+                and not pending[-1].end.endswith((':|', '||', '|]'))):
+            previous = pending[-1]
+            previous.end = (previous.end[:-1].rstrip() + ' |:').strip()
+            cell.start = ''
+        pending.append(cell)
 
     def group_boundaries(self, state, bar):
         """Return cumulative beam-group boundaries for this bar, or None."""
@@ -471,34 +599,66 @@ class Renderer:
             boundaries.append(Fraction(total, denominator))
         return boundaries
 
+    @staticmethod
+    def join_parts(items):
+        rendered = []
+        for text, glue in items:
+            if not text:
+                continue
+            if rendered and not glue:
+                rendered.append(' ')
+            rendered.append(text)
+        return ''.join(rendered)
+
     def bar(self, bar, state):
+        """Render a bar. Returns its lines of text and, when it fits on a
+        single line, a Cell holding the same text in pieces for alignment."""
         state.bar_accidentals = {}
         parts = []
         lines = []
+        cell = None
+        # Where each beat group starts in `parts`, and where the chord
+        # symbols, decorations and so on that lead into the next note start.
+        group_starts = []
+        lead_start = None
 
         def add(text, glue=False):
             parts.append((text, glue))
 
         def add_plain(text):
-            nonlocal beam_previous, beam_group
+            nonlocal beam_previous, beam_group, lead_start
+            if lead_start is None:
+                lead_start = len(parts)
             add(text, False)
             beam_previous = False
             beam_group = None
 
+        def make_cell():
+            start = ''
+            offset = 0
+            if bar.start:
+                start = parts[0][0]
+                offset = 1
+            body = parts[offset:-1]
+            cuts = sorted({index - offset for index in group_starts
+                           if index - offset > 0})
+            segments = [self.join_parts(body[first:last])
+                        for first, last in zip([0] + cuts, cuts + [len(body)])]
+            return Cell(start, [segment for segment in segments if segment],
+                        parts[-1][0])
+
         def flush(comment=None):
+            nonlocal cell, lead_start
+            if comment is None and not lines:
+                cell = make_cell()
             if comment is not None:
                 add_plain(comment)
-            rendered = []
-            for text, glue in parts:
-                if not text:
-                    continue
-                if rendered and not glue:
-                    rendered.append(' ')
-                rendered.append(text)
-            text = ''.join(rendered)
+            text = self.join_parts(parts)
             if text:
                 lines.append(text)
             parts.clear()
+            group_starts.clear()
+            lead_start = None
 
         boundaries = self.group_boundaries(state, bar)
         position = Fraction(0)
@@ -506,7 +666,7 @@ class Renderer:
         beam_group = None
 
         def add_beamable(text, duration):
-            nonlocal position, beam_previous, beam_group
+            nonlocal position, beam_previous, beam_group, lead_start
             if boundaries is None:
                 add(text, False)
                 beam_previous = False
@@ -514,9 +674,13 @@ class Renderer:
             else:
                 group = bisect_right(boundaries, position)
                 glue = beam_previous and group == beam_group
+                if not glue:
+                    group_starts.append(
+                        len(parts) if lead_start is None else lead_start)
                 add(text, glue)
                 beam_previous = True
                 beam_group = group
+            lead_start = None
             position += duration
 
         if bar.start:
@@ -571,7 +735,9 @@ class Renderer:
                 add_plain('[%s:%s]' % (event.name, event.value))
         add_plain(bar.end)
         flush()
-        return lines
+        if cell is None and len(lines) == 1:
+            cell = Cell('', [lines[0]], '')
+        return lines, cell
 
     def pitch(self, pitch, state, update=True):
         expected = state.bar_accidentals.get(

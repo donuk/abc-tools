@@ -51,6 +51,14 @@ Formatting options (may appear anywhere, not just at the end):
                            bars before switching
         Repeated part names stay as separate blocks, so P:D ... P:E ... P:D
         does not merge its two D sections.
+    --align MODE
+        Pad lines with spaces so their bars line up. MODE is none (default),
+        bars (the nth bar of every line starts in the same column) or
+        beat-group (beat groups line up too, where the bars have the same
+        number of groups on every line). See abc_format.py.
+    --align-scope SCOPE
+        consecutive (default) lines up only runs of consecutive music lines;
+        global lines up every music line in the tune.
 
 Formatting options can be used without any musical operation, for example to
 only reformat or re-nest a tune.
@@ -64,6 +72,7 @@ Examples:
     abc_transform.py transpose 2 --bars-per-line 4 --beam 6/8:3,3 < tune.abc
     abc_transform.py --nest voices-in-parts < tune.abc
     abc_transform.py --nest interleaved --bars-per-line 2 < tune.abc
+    abc_transform.py --bars-per-line 4 --align beat-group < tune.abc
 
 Operations are applied left to right. A tune can be transposed and then
 rekeyed, for example; each operation sees the output of the previous one.
@@ -74,13 +83,16 @@ import sys
 import uuid
 
 from lib.parser import parse
-from lib.renderer import (FormatOptions, NESTING_MODES, parse_beam_arg,
+from lib.renderer import (ALIGN_MODES, ALIGN_SCOPES, FormatOptions,
+                          NESTING_MODES, parse_align_arg,
+                          parse_align_scope_arg, parse_beam_arg,
                           parse_nesting_arg, render)
 from lib.transformers import (Pipeline, Rebarer, Rekeyer, Transposer,
                               Transformer)
 
 OPS = {'transpose', 't', 'rekey', 'k', 'rebar', 'b', '--load', 'load',
-       '--bars-per-line', '--beam', '--no-beam', '--nest'}
+       '--bars-per-line', '--beam', '--no-beam', '--nest', '--align',
+       '--align-scope'}
 
 
 class UsageError(Exception):
@@ -134,6 +146,8 @@ def build_ops(argv):
     beam_groups = {}
     auto_beam = True
     nesting = 'as-is'
+    align = 'none'
+    align_scope = 'consecutive'
     formatting = False
     i = 0
     while i < len(argv):
@@ -227,11 +241,32 @@ def build_ops(argv):
             except ValueError as e:
                 raise UsageError(str(e))
             i += 1
+        elif name == '--align':
+            formatting = True
+            if i >= len(argv):
+                raise UsageError('--align needs a mode (%s)'
+                                 % ', '.join(ALIGN_MODES))
+            try:
+                align = parse_align_arg(argv[i])
+            except ValueError as e:
+                raise UsageError(str(e))
+            i += 1
+        elif name == '--align-scope':
+            formatting = True
+            if i >= len(argv):
+                raise UsageError('--align-scope needs a scope (%s)'
+                                 % ', '.join(ALIGN_SCOPES))
+            try:
+                align_scope = parse_align_scope_arg(argv[i])
+            except ValueError as e:
+                raise UsageError(str(e))
+            i += 1
         else:
             raise UsageError('unknown operation %r' % name)
     if not ops and not formatting:
         raise UsageError('no operations given')
-    return ops, FormatOptions(bars_per_line, beam_groups, auto_beam, nesting)
+    return ops, FormatOptions(bars_per_line, beam_groups, auto_beam, nesting,
+                              align, align_scope)
 
 
 def main():

@@ -310,6 +310,132 @@ REPEATED_PARTS = abc("""
 """)
 
 
+ALIGN_PARTS = abc("""
+    X:1
+    T:Align
+    M:4/4
+    L:1/8
+    K:C
+    P:A
+    V:1
+    CDEF GABc | c2c2 c2c2 |
+    CDEF G2G2 | C8 |
+    P:B
+    V:1
+    c8 | G8 |
+""")
+
+ALIGN_PARTS_BARS = abc("""
+    X: 1
+    T: Align
+    M: 4/4
+    L: 1/8
+    K: C
+    P: A
+    V: 1
+    CD EF GA Bc | c2 c2 c2 c2 |
+    CD EF G2 G2 | C8          |
+    P: B
+    V: 1
+    c8 | G8 |
+""")
+
+ALIGN_PARTS_BARS_GLOBAL = abc("""
+    X: 1
+    T: Align
+    M: 4/4
+    L: 1/8
+    K: C
+    P: A
+    V: 1
+    CD EF GA Bc | c2 c2 c2 c2 |
+    CD EF G2 G2 | C8          |
+    P: B
+    V: 1
+    c8          | G8          |
+""")
+
+ALIGN_VOICES = abc("""
+    X:1
+    T:Voices
+    M:4/4
+    L:1/8
+    K:C
+    V:Sop
+    V:B
+    P:A
+    V:Sop
+    CDEF GABc | c8 |
+    V:B
+    C2C2 C2C2 | G,8 |
+""")
+
+ALIGN_VOICES_BARS = abc("""
+    X: 1
+    T: Voices
+    M: 4/4
+    L: 1/8
+    K: C
+    P: A
+    [V: Sop] CD EF GA Bc | c8  |
+    [V: B]   C2 C2 C2 C2 | G,8 |
+""")
+
+ALIGN_GROUPS = abc("""
+    X:1
+    T:Groups
+    M:6/8
+    L:1/8
+    K:C
+    V:1
+    CDEFGA | cdefga |
+    V:2
+    C2DEFG | c3 d3 |
+""")
+
+ALIGN_GROUPS_BARS = abc("""
+    X: 1
+    T: Groups
+    M: 6/8
+    L: 1/8
+    K: C
+    [V: 1] CDE FGA | cde fga |
+    [V: 2] C2D EFG | c3 d3   |
+""")
+
+ALIGN_GROUPS_BEAT_GROUP = abc("""
+    X: 1
+    T: Groups
+    M: 6/8
+    L: 1/8
+    K: C
+    [V: 1] CDE FGA | cde fga |
+    [V: 2] C2D EFG | c3  d3  |
+""")
+
+ALIGN_REPEATS = abc("""
+    X:1
+    T:Repeats
+    M:4/4
+    L:1/8
+    K:C
+    CDEF GABc :| cBAG F2 E2 |
+    C2C2 C2C2 | CCCC CCCC |]
+    CDEF GABc |: C2C2 C2C2 |
+""")
+
+ALIGN_REPEATS_BARS = abc("""
+    X: 1
+    T: Repeats
+    M: 4/4
+    L: 1/8
+    K: C
+    CD EF GA Bc :| cB AG F2 E2 |
+    C2 C2 C2 C2 |  CC CC CC CC |]
+    CD EF GA Bc |: C2 C2 C2 C2 |
+""")
+
+
 def invoke_raw(script, *args, stdin):
     return subprocess.run(
         [sys.executable, str(ROOT / script), *[str(arg) for arg in args]],
@@ -346,6 +472,100 @@ FORMAT_CASES = [
      ('--nest', 'parts-in-voices'), DEFINITIONS,
      DEFINITIONS_PARTS_IN_VOICES),
 ]
+
+ALIGN_CASES = [
+    ('bars in consecutive lines',
+     ('--bars-per-line', 2, '--align', 'bars'), ALIGN_PARTS,
+     ALIGN_PARTS_BARS),
+    ('bars across the whole tune',
+     ('--bars-per-line', 2, '--align', 'bars', '--align-scope', 'global'),
+     ALIGN_PARTS, ALIGN_PARTS_BARS_GLOBAL),
+    ('interleaved voices pad the voice tag',
+     ('--nest', 'interleaved', '--bars-per-line', 2, '--align', 'bars'),
+     ALIGN_VOICES, ALIGN_VOICES_BARS),
+    ('bars alignment leaves beat groups alone',
+     ('--nest', 'interleaved', '--bars-per-line', 2, '--align', 'bars'),
+     ALIGN_GROUPS, ALIGN_GROUPS_BARS),
+    ('beat groups',
+     ('--nest', 'interleaved', '--bars-per-line', 2, '--align',
+      'beat-group'), ALIGN_GROUPS, ALIGN_GROUPS_BEAT_GROUP),
+    ('closing barlines of different widths',
+     ('--bars-per-line', 2, '--align', 'bars'), ALIGN_REPEATS,
+     ALIGN_REPEATS_BARS),
+    ('align none changes nothing', ('--bars-per-line', 2, '--align', 'none'),
+     ALIGN_PARTS, None),
+]
+
+
+class AlignTests(unittest.TestCase):
+    def test_align_cases(self):
+        for name, args, source, expected in ALIGN_CASES:
+            with self.subTest(name=name):
+                if expected is None:
+                    expected = invoke('abc_format.py', '--bars-per-line', 2,
+                                      stdin=source)
+                self.assertEqual(
+                    invoke('abc_format.py', *args, stdin=source), expected)
+
+    def test_default_scope_is_consecutive(self):
+        self.assertEqual(
+            invoke('abc_format.py', '--bars-per-line', 2, '--align', 'bars',
+                   '--align-scope', 'consecutive', stdin=ALIGN_PARTS),
+            invoke('abc_format.py', '--bars-per-line', 2, '--align', 'bars',
+                   stdin=ALIGN_PARTS))
+
+    def test_aligned_output_is_stable_and_keeps_the_music(self):
+        sources = (ALIGN_PARTS, ALIGN_VOICES, ALIGN_GROUPS, ALIGN_REPEATS,
+                   REPEATED_PARTS)
+        for source in sources:
+            for align in ('bars', 'beat-group'):
+                for scope in ('consecutive', 'global'):
+                    for nest in ('as-is', 'interleaved'):
+                        options = ('--bars-per-line', 2, '--nest', nest)
+                        aligned = ('--align', align, '--align-scope', scope)
+                        with self.subTest(align=align, scope=scope,
+                                          nest=nest):
+                            once = invoke('abc_format.py', *options,
+                                          *aligned, stdin=source)
+                            self.assertEqual(
+                                invoke('abc_format.py', *options, *aligned,
+                                       stdin=once), once)
+                            self.assertEqual(
+                                invoke('abc_format.py', *options, stdin=once),
+                                invoke('abc_format.py', *options,
+                                       stdin=source))
+                            self.assertFalse(
+                                [line for line in once.splitlines()
+                                 if line != line.rstrip()])
+
+    def test_abc_transform_takes_the_same_options(self):
+        self.assertEqual(
+            invoke('abc_transform.py', '--bars-per-line', 2, '--align',
+                   'bars', '--align-scope', 'global', stdin=ALIGN_PARTS),
+            ALIGN_PARTS_BARS_GLOBAL)
+        self.assertEqual(
+            invoke('abc_transform.py', 'transpose', 0, '--align', 'bars',
+                   '--bars-per-line', 2, stdin=ALIGN_PARTS),
+            ALIGN_PARTS_BARS)
+
+    def test_invalid_values(self):
+        cases = [
+            ('abc_format.py', ('--align', 'nope'), 'invalid choice'),
+            ('abc_format.py', ('--align-scope', 'nope'), 'invalid choice'),
+            ('abc_transform.py', ('--align', 'nope'),
+             'align mode must be one of'),
+            ('abc_transform.py', ('--align-scope', 'nope'),
+             'align scope must be one of'),
+            ('abc_transform.py', ('--align',), '--align needs a mode'),
+            ('abc_transform.py', ('--align-scope',),
+             '--align-scope needs a scope'),
+        ]
+        for script, args, message in cases:
+            with self.subTest(script=script, args=args):
+                result = invoke_raw(script, *args, stdin=ALIGN_PARTS)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn(message, result.stderr)
+
 
 TRANSFORM_CASES = [
     ('abc_transform transpose', 'abc_transform.py', ('transpose', 2), BASIC,

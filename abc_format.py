@@ -7,7 +7,7 @@ abc_transpose.py or abc_transform.py.
 
 Usage:
     abc_format.py [--bars-per-line N] [--beam METER:PATTERN ...] [--no-beam]
-        [--nest MODE] < in.abc > out.abc
+        [--nest MODE] [--align MODE] [--align-scope SCOPE] < in.abc > out.abc
 
 Options:
     --bars-per-line N
@@ -27,6 +27,24 @@ Options:
                            bars before switching
         Repeated part names stay as separate blocks, so P:D ... P:E ... P:D
         does not merge its two D sections.
+
+    --align MODE
+        Pad lines with spaces so their bars line up. MODE is one of:
+          none        write each line as it comes (default)
+          bars        the nth bar of every line starts in the same column
+          beat-group  bars line up and so do the beat groups inside them,
+                      for bars that have the same number of groups on every
+                      line (other bars are aligned as a whole)
+        With --nest interleaved this lines up the voices of each system.
+        Lines starting with an inline [V: ...] tag are padded after the tag.
+
+    --align-scope SCOPE
+        Which lines are lined up with each other. SCOPE is one of:
+          consecutive  only runs of consecutive music lines; any other line
+                       (a P:, V: or K: field, a comment, a blank line, lyrics)
+                       starts a new run (default)
+          global       every music line in the tune shares the same columns,
+                       even across such lines
 
     --beam METER:PATTERN
         Override the beam grouping for the given meter. PATTERN is a
@@ -57,13 +75,16 @@ Examples:
     abc_format.py --beam 4/4:none < tune.abc
     abc_format.py --nest voices-in-parts < tune.abc
     abc_format.py --nest interleaved --bars-per-line 2 < tune.abc
+    abc_format.py --bars-per-line 4 --align bars < tune.abc
+    abc_format.py --nest interleaved --align beat-group < tune.abc
+    abc_format.py --align bars --align-scope global < tune.abc
 """
 import argparse
 import sys
 
 from lib.parser import parse
-from lib.renderer import (FormatOptions, NESTING_MODES, parse_beam_arg,
-                          render)
+from lib.renderer import (ALIGN_MODES, ALIGN_SCOPES, FormatOptions,
+                          NESTING_MODES, parse_beam_arg, render)
 
 
 def main():
@@ -80,6 +101,15 @@ def main():
                     metavar='MODE',
                     help='nest parts and voices by mode: %s (default: as-is)'
                          % ', '.join(NESTING_MODES))
+    ap.add_argument('--align', choices=ALIGN_MODES, default='none',
+                    metavar='MODE',
+                    help='pad lines so bars or beat groups line up: %s '
+                         '(default: none)' % ', '.join(ALIGN_MODES))
+    ap.add_argument('--align-scope', choices=ALIGN_SCOPES,
+                    default='consecutive', metavar='SCOPE',
+                    help='line up only consecutive music lines, or every '
+                         'line in the tune: %s (default: consecutive)'
+                         % ', '.join(ALIGN_SCOPES))
     args = ap.parse_args()
 
     if args.bars_per_line < 1:
@@ -93,7 +123,8 @@ def main():
         beam_groups[meter] = pattern
 
     options = FormatOptions(args.bars_per_line, beam_groups,
-                            not args.no_beam, args.nest)
+                            not args.no_beam, args.nest, args.align,
+                            args.align_scope)
     document = parse(sys.stdin)
     render(document, sys.stdout, options)
 
